@@ -3590,14 +3590,14 @@ ___WORD n;)
                        */
 
                       alloc--;
-                      *cell = ___TAG(___UNTAG_AS(head_now, ___FORW), ___TYP(obj));
+                      *cell = ___TBI_RELOCATE(___TAG(___UNTAG_AS(head_now, ___FORW), ___TYP(obj)), obj);
                       continue;
                     }
                 }
 
 #endif
 
-                *cell = ___TAG(alloc - ___REFERENCE_TO_BODY, ___TYP(obj));
+                *cell = ___TBI_RELOCATE(___TAG(alloc - ___REFERENCE_TO_BODY, ___TYP(obj)), obj);
 
                 if (words > 0 && subtype <= ___sBOXVALUES)
                   cell = alloc;
@@ -3649,7 +3649,7 @@ ___WORD n;)
               }
             else if (___TESTTYPE(head_typ, ___FORW))
               {
-                *cell = ___TAG(___UNTAG_AS(head, ___FORW), ___TYP(obj));
+                *cell = ___TBI_RELOCATE(___TAG(___UNTAG_AS(head, ___FORW), ___TYP(obj)), obj);
               }
 #ifdef ENABLE_CONSISTENCY_CHECKS
             else if (___DEBUG_SETTINGS_LEVEL(___GSTATE->setup_params.debug_settings) >= 1 &&

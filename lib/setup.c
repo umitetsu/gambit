@@ -1457,7 +1457,7 @@ int n;)
               *p = v;
             }
           else
-            *p = ___SUBTYPED_FROM_BODY(&module->lbltbl[x-module->subcount].entry_or_descr);
+            *p = ___TBI_CANONICAL(___SUBTYPED_FROM_BODY(&module->lbltbl[x-module->subcount].entry_or_descr));
           break;
 
         case ___tMEM2:
@@ -1756,7 +1756,7 @@ ___module_struct *module;)
 
       for (i=0; i<lblcount; i++)
         {
-          ___SCMOBJ lbl = ___SUBTYPED_FROM_BODY(&new_lbltbl[i].entry_or_descr);
+          ___SCMOBJ lbl = ___TBI_CANONICAL(___SUBTYPED_FROM_BODY(&new_lbltbl[i].entry_or_descr));
           ___SCMOBJ head = ___SUBTYPED_HEADER(lbl);
 
           if (___TESTHEADERTAG(head,___sVECTOR))
@@ -1839,7 +1839,7 @@ ___module_struct *module;)
             }
         }
 
-      *lp = ___SUBTYPED_FROM_BODY(&new_lbltbl[0].entry_or_descr);
+      *lp = ___TBI_CANONICAL(___SUBTYPED_FROM_BODY(&new_lbltbl[0].entry_or_descr));
     }
 
   return ___FIX(___NO_ERR);

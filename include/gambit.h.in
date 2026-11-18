@@ -3249,7 +3249,83 @@ ___TAG(___CAST(___WORD*,ptr) - (___REFERENCE_TO_BODY+(n)), ___tVECTOR)
 
 #define ___HD_SUBTYPE(head)((head)>>___HTB&((1<<___SB)-1))
 
-#define ___FIELD(type,obj,i)(*(___BODY_AS(obj,___t ## type)+i))
+/* Experimental TBI patch v1: header remains authoritative. */
+#ifndef ___TBI_MODE
+#define ___TBI_MODE 1
+#endif
+#if ___TBI_MODE < 0 || ___TBI_MODE > 2
+#error "___TBI_MODE: 0=baseline, 1=software untag, 2=AArch64 TBI"
+#endif
+#if ___TBI_MODE
+#if ___WORD_WIDTH != 64 || ___SCMOBJ_WIDTH != 64
+#error "TBI experiment requires 64-bit words and SCMOBJ"
+#endif
+#if defined(___NAN_BOXING) || ___FLONUM_SELF_TAGGING_TAGS != 0 || defined(___USE_HANDLES) || defined(___SUPPORT_LOWLEVEL_EXEC)
+#error "Unsupported representation for TBI experiment"
+#endif
+#if ___TBI_MODE == 2 && (!defined(__aarch64__) || !defined(__linux__))
+#error "Native TBI mode requires Linux AArch64"
+#endif
+#define ___TBI_ADDR_MASK ((___CAST(___UWORD,1)<<56)-1)
+#define ___TBI_BYTE_MASK (~___TBI_ADDR_MASK)
+/* Byte = subtype+1; zero means no cached subtype. Never use as authoritative. */
+static inline ___WORD ___tbi_canonical(___WORD obj)
+{
+  return ___MEM_ALLOCATED(obj)
+    ? ___CAST(___WORD,___CAST(___UWORD,obj)&___TBI_ADDR_MASK) : obj;
+}
+static inline ___WORD ___tbi_attach(___WORD obj, int subtype)
+{
+  /* Control objects are kept canonical in this initial implementation. */
+  if (subtype >= ___sMEROON && subtype <= ___sRETURN) return ___tbi_canonical(obj);
+  return ___CAST(___WORD,(___CAST(___UWORD,obj)&___TBI_ADDR_MASK)
+                        | (___CAST(___UWORD,subtype+1)<<56));
+}
+static inline ___WORD ___tbi_from(___WORD *ptr, ___WORD n, int tag)
+{
+  ___WORD *body = ptr-n;
+  ___WORD obj = ___TAG(body-___REFERENCE_TO_BODY,tag);
+  return ___tbi_attach(obj,___HD_SUBTYPE(body[-1]));
+}
+static inline ___WORD ___tbi_relocate(___WORD address, ___WORD old)
+{
+  /* Do not read a forwarding header as an ordinary object header. */
+  return ___CAST(___WORD,(___CAST(___UWORD,address)&___TBI_ADDR_MASK)
+                        | (___CAST(___UWORD,old)&___TBI_BYTE_MASK));
+}
+static inline ___WORD *___tbi_access(___WORD obj, int tag)
+{
+#if ___TBI_MODE == 1
+  obj=___tbi_canonical(obj);
+#endif
+  return ___CAST(___WORD*,obj-tag)+___REFERENCE_TO_BODY;
+}
+#undef ___UNTAG
+#undef ___UNTAG_AS
+#define ___UNTAG(obj) ___CAST(___WORD*,___tbi_canonical(obj)&~___TMASK)
+/* Also used for forwarding pointers: remove the top byte without interpreting low tags. */
+#define ___UNTAG_AS(obj,tag) ___CAST(___WORD*,(___CAST(___UWORD,obj)&___TBI_ADDR_MASK)-(tag))
+#undef ___PAIR_FROM
+#undef ___SUBTYPED_FROM
+#undef ___VECTOR_FROM
+#undef ___FLONUM_FROM
+#define ___PAIR_FROM(ptr,n) ___tbi_from(___CAST(___WORD*,ptr),n,___tPAIR)
+#define ___SUBTYPED_FROM(ptr,n) ___tbi_from(___CAST(___WORD*,ptr),n,___tSUBTYPED)
+#define ___VECTOR_FROM(ptr,n) ___tbi_from(___CAST(___WORD*,ptr),n,___tVECTOR)
+#define ___FLONUM_FROM(ptr,n) ___tbi_from(___CAST(___WORD*,ptr),n,___tFLONUM)
+#define ___TBI_ATTACH(obj,s) ___tbi_attach(obj,s)
+#define ___TBI_RELOCATE(address,old) ___tbi_relocate(address,old)
+#define ___TBI_CANONICAL(obj) ___tbi_canonical(obj)
+#define ___TBI_ACCESS(obj,tag) ___tbi_access(obj,tag)
+#else
+#define ___TBI_ATTACH(obj,s) (obj)
+#define ___TBI_RELOCATE(address,old) (address)
+#define ___TBI_CANONICAL(obj) (obj)
+#define ___TBI_ACCESS(obj,tag) ___BODY_AS(obj,tag)
+#endif
+/* End experimental TBI patch. */
+
+#define ___FIELD(type,obj,i)(*(___TBI_ACCESS(obj,___t ## type)+i))
 
 #define ___WORDS(bytes)(((bytes)+___WS-1)>>___LWS)
 
@@ -3893,14 +3969,16 @@ ___FIX((((___BIGMDOUBLEDIGIT)___BIGMFETCH(___BODY_AS(u,___tSUBTYPED),___INT(___B
 #if ___TB_FIXNUM == ___TB
 
 #define ___TYPE(x)___FIX(___TYP(x))
-#define ___TYPECAST(x,y)(((x)&~___TMASK)+___INT(y))
+#define ___TYPECAST_RAW(x,y)(((x)&~___TMASK)+___INT(y))
 
 #else
 
 #define ___TYPE(x)(___FIXNUMP(x) ? ___FIX(___tFIXNUM) : ___FIX(___TYP(x)))
-#define ___TYPECAST(x,y)(___FIXNUMP(x) ? ((y)==___FIX(___tFIXNUM) ? (x) : ___CAST(___WORD,(___CAST(___UWORD,___INT(x))<<___TB)+___INT(y))) : ((y)==___FIX(___tFIXNUM) ? (___INT(x)<<___TB)+___INT(y) : ((x)&~___TMASK)+___INT(y)))
+#define ___TYPECAST_RAW(x,y)(___FIXNUMP(x) ? ((y)==___FIX(___tFIXNUM) ? (x) : ___CAST(___WORD,(___CAST(___UWORD,___INT(x))<<___TB)+___INT(y))) : ((y)==___FIX(___tFIXNUM) ? (___INT(x)<<___TB)+___INT(y) : ((x)&~___TMASK)+___INT(y)))
 
 #endif
+
+#define ___TYPECAST(x,y) ___TYPECAST_RAW(___TBI_CANONICAL(x),y)
 
 #define ___SUBTYPE(x)((___HEADER(x)&___SMASK)>>(___HTB-___TB_FIXNUM))
 #define ___SUBTYPESET(x,y)___temp=(x);___HEADER_SET(___temp,(___HEADER(___temp)&~___SMASK)+((y)<<(___HTB-___TB_FIXNUM)));
@@ -3914,7 +3992,7 @@ ___FIX((((___BIGMDOUBLEDIGIT)___BIGMFETCH(___BODY_AS(u,___tSUBTYPED),___INT(___B
 #define ___FALSEORNULLP(x)(((x)&(___NUL-___tSPECIAL+___TMASK))==___NUL)
 #define ___FALSEORVOIDP(x)(((x)&(___VOID-___tSPECIAL+___TMASK))==___VOID)
 #define ___UNBOUNDP(x)(((___temp=(x))==___UNB1)||(___temp==___UNB2))
-#define ___EQP(x,y)((x)==(y))
+#define ___EQP(x,y)(___TBI_CANONICAL(x)==___TBI_CANONICAL(y))
 #define ___POSSIBLYEQVP(x,y)(___TYP(x) == ___TYP(y))
 #define ___POSSIBLYEQUALP(x,y)(___TYP(___temp=(x)) == ___TYP(y) && ___MEM_ALLOCATED(___temp))
 #define ___EOFP(x)((x)==___EOF)
@@ -5310,8 +5388,8 @@ else \
 #define ___PAIR_CDR 0
 #define ___PAIR_CAR 1
 
-#define ___CAR_FIELD(obj)___PAIR_TO_BODY(obj)[___PAIR_CAR]
-#define ___CDR_FIELD(obj)___PAIR_TO_BODY(obj)[___PAIR_CDR]
+#define ___CAR_FIELD(obj)___TBI_ACCESS(obj,___tPAIR)[___PAIR_CAR]
+#define ___CDR_FIELD(obj)___TBI_ACCESS(obj,___tPAIR)[___PAIR_CDR]
 
 #define ___ALLOC_PAIR_EXPR(x,y)(___BEGIN_ALLOC_PAIR(), \
 ___ADD_PAIR_ELEM(___PAIR_CAR,x), \
@@ -6115,7 +6193,7 @@ do { \
 } while (0)
 
 #define ___GCHASHTABLE_HASH_STEP(hash,step,obj,size) \
-___GCHASHTABLE_HASH_STEP_MULT(hash,step,obj,size)
+___GCHASHTABLE_HASH_STEP_MULT(hash,step,___TBI_CANONICAL(obj),size)
 
 
 #define ___CURRENTTHREAD ___PROCESSOR_CURRENT_THREAD_FIELD(___CURRENTPROCESSOR)
@@ -8148,7 +8226,7 @@ if (___EXPECT_TRUE(guard(___sw))) switch(___INT(___SYMKEY_HASH_FIELD(___sw)) & (
 
 /*---------------------------------------------------------------------------*/
 
-#define ___PRC(i)___start+((i-___HOST_LBL0)*___LABEL_SIZE*___WS)
+#define ___PRC(i)___TBI_CANONICAL(___start)+((i-___HOST_LBL0)*___LABEL_SIZE*___WS)
 
 #define ___SET_NARGS(n)___ps->na=n;
 

@@ -82,7 +82,7 @@ do { \
                   words--; \
                 } \
               ___hp[___SUBTYPED_BODY-1] = ___MAKE_HD_BYTES(bytes, ___s ## type); \
-              result = ___TAG(&___hp[___SUBTYPED_BODY-1], ___t ## type); \
+              result = ___TBI_ATTACH(___TAG(&___hp[___SUBTYPED_BODY-1], ___t ## type), ___s ## type); \
               ___hp += words; \
             } \
         } \
