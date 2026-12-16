@@ -3249,7 +3249,7 @@ ___TAG(___CAST(___WORD*,ptr) - (___REFERENCE_TO_BODY+(n)), ___tVECTOR)
 
 #define ___HD_SUBTYPE(head)((head)>>___HTB&((1<<___SB)-1))
 
-/* Experimental TBI patch v1: header remains authoritative. */
+/* Experimental TBI v2: cache stable subtypes on initialized references. */
 #ifndef ___TBI_MODE
 #define ___TBI_MODE 1
 #endif
@@ -3268,7 +3268,7 @@ ___TAG(___CAST(___WORD*,ptr) - (___REFERENCE_TO_BODY+(n)), ___tVECTOR)
 #endif
 #define ___TBI_ADDR_MASK ((___CAST(___UWORD,1)<<56)-1)
 #define ___TBI_BYTE_MASK (~___TBI_ADDR_MASK)
-/* Byte = subtype+1; zero means no cached subtype. Never use as authoritative. */
+/* Byte = subtype+1; zero means no cached subtype. Only trust explicitly supported subtypes. */
 static inline ___WORD ___tbi_canonical(___WORD obj)
 {
   return ___MEM_ALLOCATED(obj)
@@ -3281,11 +3281,13 @@ static inline ___WORD ___tbi_attach(___WORD obj, int subtype)
   return ___CAST(___WORD,(___CAST(___UWORD,obj)&___TBI_ADDR_MASK)
                         | (___CAST(___UWORD,subtype+1)<<56));
 }
-static inline ___WORD ___tbi_from(___WORD *ptr, ___WORD n, int tag)
+/* Generic FROM can run before the header exists (e.g. _num.scm).
+   Read a header only at the end of a completed allocation. */
+static inline ___WORD ___tbi_completed(___WORD *end, ___WORD n)
 {
-  ___WORD *body = ptr-n;
-  ___WORD obj = ___TAG(body-___REFERENCE_TO_BODY,tag);
-  return ___tbi_attach(obj,___HD_SUBTYPE(body[-1]));
+  ___WORD *body = end-n;
+  return ___tbi_attach(___TAG(body-___REFERENCE_TO_BODY,___tSUBTYPED),
+                       ___HD_SUBTYPE(body[-1]));
 }
 static inline ___WORD ___tbi_relocate(___WORD address, ___WORD old)
 {
@@ -3305,14 +3307,14 @@ static inline ___WORD *___tbi_access(___WORD obj, int tag)
 #define ___UNTAG(obj) ___CAST(___WORD*,___tbi_canonical(obj)&~___TMASK)
 /* Also used for forwarding pointers: remove the top byte without interpreting low tags. */
 #define ___UNTAG_AS(obj,tag) ___CAST(___WORD*,(___CAST(___UWORD,obj)&___TBI_ADDR_MASK)-(tag))
-#undef ___PAIR_FROM
-#undef ___SUBTYPED_FROM
-#undef ___VECTOR_FROM
-#undef ___FLONUM_FROM
-#define ___PAIR_FROM(ptr,n) ___tbi_from(___CAST(___WORD*,ptr),n,___tPAIR)
-#define ___SUBTYPED_FROM(ptr,n) ___tbi_from(___CAST(___WORD*,ptr),n,___tSUBTYPED)
-#define ___VECTOR_FROM(ptr,n) ___tbi_from(___CAST(___WORD*,ptr),n,___tVECTOR)
-#define ___FLONUM_FROM(ptr,n) ___tbi_from(___CAST(___WORD*,ptr),n,___tFLONUM)
+#undef ___GET_SUBTYPED
+#define ___GET_SUBTYPED(n) ___tbi_completed(___hp,(n))
+#undef ___GET_FLONUM
+#define ___GET_FLONUM() ___tbi_attach(___FLONUM_FROM_END(___hp),___sFLONUM)
+#undef ___GET_VECTOR
+#define ___GET_VECTOR(n) ___tbi_attach(___VECTOR_FROM_END(___hp,n),___sVECTOR)
+#undef ___GET_PAIR
+#define ___GET_PAIR() ___tbi_attach(___PAIR_FROM_END(___hp),___sPAIR)
 #define ___TBI_ATTACH(obj,s) ___tbi_attach(obj,s)
 #define ___TBI_RELOCATE(address,old) ___tbi_relocate(address,old)
 #define ___TBI_CANONICAL(obj) ___tbi_canonical(obj)
@@ -3980,8 +3982,52 @@ ___FIX((((___BIGMDOUBLEDIGIT)___BIGMFETCH(___BODY_AS(u,___tSUBTYPED),___INT(___B
 
 #define ___TYPECAST(x,y) ___TYPECAST_RAW(___TBI_CANONICAL(x),y)
 
+#ifndef ___TBI_READ
+#define ___TBI_READ (___TBI_MODE != 0)
+#endif
+#ifndef ___TBI_VERIFY
+#define ___TBI_VERIFY 0
+#endif
+#if ___TBI_MODE && ___TBI_READ
+/* Vectors may become ratnums, symbols, etc. Keep them on the header
+   path. For raw data objects, invalidate all aliases on subtype-set!
+   even if the mutator got an untagged reference. Single-process flag. */
+___BEGIN_C_LINKAGE
+extern int ___tbi_invalidated;
+___END_C_LINKAGE
+static inline ___WORD ___tbi_bits(___WORD obj)
+{
+  unsigned byte = (unsigned)(___CAST(___UWORD,obj) >> 56);
+  if (byte >= ___sSTRING+1 && byte <= ___sBIGNUM+1 &&
+      !__atomic_load_n(&___tbi_invalidated, __ATOMIC_RELAXED))
+    {
+      ___WORD bits = (byte-1) << ___HTB;
+#if ___TBI_VERIFY
+      if (bits != (___HEADER(obj)&___SMASK)) __builtin_trap();
+#endif
+      return bits;
+    }
+  return ___HEADER(obj)&___SMASK;
+}
+static inline void ___tbi_set_subtype(___WORD obj, ___WORD value)
+{
+  ___WORD head = ___HEADER(obj);
+  ___WORD bits = value << (___HTB-___TB_FIXNUM);
+  if (___HD_SUBTYPE(head) >= ___sSTRING && (head&___SMASK) != bits)
+    __atomic_store_n(&___tbi_invalidated, 1, __ATOMIC_RELAXED);
+  ___HEADER_SET(obj,(head&~___SMASK)+bits);
+}
+#undef ___TESTSUBTYPETAG
+#define ___TESTSUBTYPETAG(x,s) (___tbi_bits(x)==((s)<<___HTB))
+#define ___TBI_NUM_BITS(x) ___tbi_bits(x)
+#define ___SUBTYPE(x) (___tbi_bits(x)>>(___HTB-___TB_FIXNUM))
+#define ___SUBTYPESET(x,y) ___tbi_set_subtype((x),(y));
+#else
+#define ___TBI_NUM_BITS(x) (___SUBTYPED_HEADER(x)&___SMASK)
 #define ___SUBTYPE(x)((___HEADER(x)&___SMASK)>>(___HTB-___TB_FIXNUM))
 #define ___SUBTYPESET(x,y)___temp=(x);___HEADER_SET(___temp,(___HEADER(___temp)&~___SMASK)+((y)<<(___HTB-___TB_FIXNUM)));
+
+#endif
 
 /* IFJUMP-able operations */
 
@@ -4250,7 +4296,7 @@ ___FIX((((___BIGMDOUBLEDIGIT)___BIGMFETCH(___BODY_AS(u,___tSUBTYPED),___INT(___B
 ___IS_DOUBLE_OR(obj, \
                 ___FIXNUMP(___temp=(obj)) || \
                 (___TESTTYPE(___temp,___tSUBTYPED) && \
-                 ((___temp=(___SUBTYPED_HEADER(___temp)&___SMASK))==(___sBIGNUM<<___HTB) || \
+                 ((___temp=___TBI_NUM_BITS(___temp))==(___sBIGNUM<<___HTB) || \
                   ___temp==(___sRATNUM<<___HTB) || \
                   ___temp==(___sCPXNUM<<___HTB))))
 
@@ -4262,7 +4308,7 @@ ___IS_DOUBLE_OR(obj, \
 (___FIXNUMP(___temp=(obj)) || \
  ___SELF_TAGGED_FLONUM(___temp) || \
  (___TESTTYPE(___temp=(obj),___tSUBTYPED) && \
-  ((___temp=(___SUBTYPED_HEADER(___temp)&___SMASK))==(___sFLONUM<<___HTB) || \
+  ((___temp=___TBI_NUM_BITS(___temp))==(___sFLONUM<<___HTB) || \
    ___temp==(___sBIGNUM<<___HTB) || \
    ___temp==(___sRATNUM<<___HTB) || \
    ___temp==(___sCPXNUM<<___HTB))))
@@ -4273,7 +4319,7 @@ ___IS_DOUBLE_OR(obj, \
 (___FIXNUMP(___temp=(obj)) || \
  ___FLONUMP(___temp) || \
  (___TESTTYPE(___temp,___tSUBTYPED) && \
-  ((___temp=(___SUBTYPED_HEADER(___temp)&___SMASK))==(___sBIGNUM<<___HTB) || \
+  ((___temp=___TBI_NUM_BITS(___temp))==(___sBIGNUM<<___HTB) || \
    ___temp==(___sRATNUM<<___HTB) || \
    ___temp==(___sCPXNUM<<___HTB))))
 

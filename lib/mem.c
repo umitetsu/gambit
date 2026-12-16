@@ -6,6 +6,10 @@
 #define ___VERSION 409008
 #include "gambit.h"
 
+#if ___TBI_MODE && ___TBI_READ
+int ___tbi_invalidated = 0;
+#endif
+
 #include "os_setup.h"
 #include "os_base.h"
 #include "os_thread.h"
@@ -1549,7 +1553,7 @@ ___SIZE_TS bytes;)
   if (subtype == ___sVECTOR) return ___VECTOR_FROM_BODY(body);
 #endif
 
-  return ___SUBTYPED_FROM_BODY(body);
+  return ___TBI_ATTACH(___SUBTYPED_FROM_BODY(body), subtype);
 }
 
 
@@ -1705,7 +1709,7 @@ ___SIZE_TS bytes;)
   if (subtype == ___sVECTOR) return ___VECTOR_FROM_BODY(body);
 #endif
 
-  return ___SUBTYPED_FROM_BODY(body);
+  return ___TBI_ATTACH(___SUBTYPED_FROM_BODY(body), subtype);
 }
 
 
